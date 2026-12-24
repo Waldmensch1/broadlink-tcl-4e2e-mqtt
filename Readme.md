@@ -11,7 +11,7 @@ This bridge communicates locally over UDP port `80` using the `python-broadlink`
 ## Key Features
 
 - **100% Local and Cloud-Free:** No TCL or BroadLink cloud account is required after initial Wi-Fi provisioning.
-- **Full Control:** Power, operating mode (heat, cool, auto, dry, fan), target temperature (`16–31 °C`), fan speed (auto, low, medium, high), vertical swing, turbo mode, LED display toggle, and silent operation (beep disabled by default).
+- **Full Control:** Power, operating mode (heat, cool, auto, dry, fan), target temperature (`16–31 °C`), fan speed (auto, low, medium, high), vertical swing, turbo and eco modes, LED display toggle, and silent operation (beep disabled by default).
 - **Resilient Polling:** Automatic session renewal with 3-attempt retry logic and a `last_seen` heartbeat timestamp.
 - **Flexible MQTT Interface:** Supports both partial and full JSON commands as well as individual subtopics.
 - **Retained MQTT State:** Publishes both a complete JSON state object and individual state subtopics.
@@ -175,6 +175,7 @@ Status topics are published and retained.
     "fan": "high",
     "swing": "OFF",
     "turbo": false,
+    "eco": false,
     "display": true,
     "beep": false,
     "last_seen": "2026-12-22 17:15:00"
@@ -189,6 +190,7 @@ Status topics are published and retained.
   - `.../fan`: `auto`, `low`, `medium`, or `high`
   - `.../swing`: `ON` or `OFF`
   - `.../turbo`: `True` or `False`
+  - `.../eco`: `True` or `False`
   - `.../display`: `True` or `False`
   - `.../beep`: `True` or `False`
   - `.../last_seen`: `YYYY-MM-DD HH:MM:SS`
@@ -204,7 +206,7 @@ The bridge subscribes to the following command topics.
   ```
 
   ```json
-  {"power": "ON", "mode": "heat", "target_temp": 26, "fan": "high"}
+  {"power": "ON", "mode": "heat", "target_temp": 26, "fan": "high", "eco": true}
   ```
 
 - Individual command subtopics:
@@ -214,6 +216,7 @@ The bridge subscribes to the following command topics.
   - `.../fan/set`: `auto`, `low`, `medium`, or `high`
   - `.../swing/set`: `ON`, `OFF`, `true`, or `false`
   - `.../turbo/set`: `true` or `false`
+  - `.../eco/set`: `true` or `false`
   - `.../display/set`: `true` or `false`
   - `.../beep/set`: `true` or `false`
 
@@ -265,8 +268,9 @@ Captures an initial 61-byte status frame, waits for manual remote-control input,
 - **BroadLink transport:** Command `0x6a`, payload prefixed with a 2-byte little-endian UART frame length, zero-padded to 16-byte AES block boundaries.
 - **Status poll frame (8 bytes):** `BB 00 01 04 02 01 00 BD`
 - **Status response frame (61 bytes):** Starts with `BB 01 00 04 ...` and ends with a 1-byte XOR checksum over bytes `0..59`.
-  - `byte[7]`: Power (`0x10`), display (`0x20`), turbo (`0x80`), and mode (`0x0F`: `0 = auto`, `1 = cool`, `2 = fan`, `3 = dry`, `4 = heat`)
+  - `byte[7]`: Power (`0x10`), display (`0x20`), eco (`0x40`), turbo (`0x80`), and mode (`0x0F`: `0 = auto`, `1 = cool`, `2 = fan`, `3 = dry`, `4 = heat`)
   - `byte[8]`: Target temperature (`16 + (byte[8] & 0x0F)`) and fan mode (`(byte[8] >> 4) & 0x07`: `0 = auto`, `1 = low`, `2 = medium`, `3 = high`)
   - `byte[10]`: Vertical swing (`0x40`)
   - `byte[17]`: Internal intake temperature (`byte[17] * 0.5 - 37.0`)
 - **Control set frame (38 bytes):** Starts with `BB 00 01 03 20 03 01 ...` and ends with a 1-byte XOR checksum over bytes `0..36`.
+  - `byte[7]`: Eco (`0x80`)
