@@ -15,6 +15,7 @@ This bridge communicates locally over UDP port `80` using the `python-broadlink`
 - **Resilient Polling:** Automatic session renewal with 3-attempt retry logic and a `last_seen` heartbeat timestamp.
 - **Flexible MQTT Interface:** Supports both partial and full JSON commands as well as individual subtopics.
 - **Retained MQTT State:** Publishes both a complete JSON state object and individual state subtopics.
+- **Optional Home Assistant Discovery:** Publishes MQTT discovery entries for a climate entity and Eco, Turbo, Display, and Beep switches.
 - **Thread-safe UART Access:** Serializes AC communication with a lock because MQTT commands and the polling loop can access the same device.
 - **Configurable Runtime:** AC, MQTT, topic, and polling settings are read from environment variables.
 
@@ -96,6 +97,7 @@ The bridge reads the following environment variables:
 | `MQTT_PASS` | empty | Optional MQTT password. Used only when `MQTT_USER` is set. |
 | `MQTT_BASE_TOPIC` | none | Required base topic for state and command messages. |
 | `POLL_INTERVAL` | `30` | Seconds between status polls. |
+| `HA_DISCOVERY` | `false` | Set to `true` to enable Home Assistant MQTT discovery. |
 
 Set the required variables in the local `.env` file. Docker Compose rejects missing or empty required variables before starting the bridge; when run directly, the bridge logs all missing variables and exits.
 
@@ -151,6 +153,24 @@ Or in Synology Container Manager:
 1. Go to **Project** → **Create**.
 2. Set the project name to `tcl-klima-mqtt` and select the folder `/docker/tcl-klima-mqtt`.
 3. Choose **Use existing docker-compose.yml**, then select **Next** → **Done**.
+
+### Home Assistant compatibility
+
+The bridge supports Home Assistant through MQTT discovery, which is **disabled by default**.
+
+1. Configure the [MQTT integration](https://www.home-assistant.io/integrations/mqtt/) in Home Assistant to use the same broker as the bridge. Enable MQTT discovery and use the default `homeassistant` discovery prefix.
+2. Set `HA_DISCOVERY=true` in `tcl-klima-mqtt/.env`.
+3. From the `tcl-klima-mqtt` directory, rebuild and recreate the container:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+4. In Home Assistant, open **Settings → Devices & services → MQTT** to find the discovered TCL Air Conditioner device.
+
+The device provides a climate entity for power, mode, target and current temperature, fan, and swing, plus separate Eco, Turbo, Display, and Beep switches. The Beep switch reflects the last bridge command, not the AC's reported status.
+
+Discovery messages are retained and republished on MQTT reconnect. Turning discovery off stops publishing them but does not remove previously retained entries. To remove them, delete the MQTT device in Home Assistant and clear its retained discovery topics on the broker if necessary. The bridge does not publish an availability status, so retained state may be stale while it is offline.
 
 ## MQTT Topics and Payloads
 

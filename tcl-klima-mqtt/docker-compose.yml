@@ -13,3 +13,4 @@ services:
       MQTT_PASS: "${MQTT_PASS:-}"
       MQTT_BASE_TOPIC: "${MQTT_BASE_TOPIC:?Set MQTT_BASE_TOPIC in .env}"
       POLL_INTERVAL: "${POLL_INTERVAL:-30}"
+      HA_DISCOVERY: "${HA_DISCOVERY:-false}"

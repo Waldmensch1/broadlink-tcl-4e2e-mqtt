@@ -24,6 +24,11 @@ MQTT_USER = os.getenv("MQTT_USER", "")
 MQTT_PASS = os.getenv("MQTT_PASS", "")
 BASE_TOPIC = os.environ["MQTT_BASE_TOPIC"]
 POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "30"))
+discovery_setting = os.getenv("HA_DISCOVERY", "false").strip().lower()
+if discovery_setting not in ("true", "false"):
+    print("[ERROR] HA_DISCOVERY must be true or false.", flush=True)
+    raise SystemExit(1)
+HA_DISCOVERY = discovery_setting == "true"
 
 POLL_PKT = bytes([0xBB, 0x00, 0x01, 0x04, 0x02, 0x01, 0x00, 0xBD])
 
@@ -169,9 +174,73 @@ def parse_bool(val) -> bool:
         return val
     return str(val).strip().lower() in ("true", "1", "on", "yes")
 
+def publish_home_assistant_discovery(client: mqtt.Client):
+    device_id = f"tcl_ac_{AC_MAC.hex()}"
+    device_info = {
+        "identifiers": [device_id],
+        "name": "TCL Air Conditioner",
+        "manufacturer": "TCL",
+        "model": "BroadLink 0x4e2e",
+    }
+    climate = {
+        "name": None,
+        "unique_id": f"{device_id}_climate",
+        "device": device_info,
+        "modes": ["off", "auto", "cool", "heat", "dry", "fan_only"],
+        "mode_state_topic": f"{BASE_TOPIC}/state",
+        "mode_state_template": (
+            "{{ 'off' if value_json.power == 'OFF' else "
+            "'fan_only' if value_json.mode == 'fan' else value_json.mode }}"
+        ),
+        "mode_command_topic": f"{BASE_TOPIC}/set",
+        "mode_command_template": (
+            '{% if value == "off" %}{"power":"OFF"}{% else %}'
+            '{"power":"ON","mode":"{{ "fan" if value == "fan_only" else value }}"}{% endif %}'
+        ),
+        "power_command_topic": f"{BASE_TOPIC}/power/set",
+        "temperature_state_topic": f"{BASE_TOPIC}/target_temp",
+        "temperature_command_topic": f"{BASE_TOPIC}/target_temp/set",
+        "current_temperature_topic": f"{BASE_TOPIC}/current_temp",
+        "temperature_unit": "C",
+        "min_temp": 16,
+        "max_temp": 31,
+        "temp_step": 1,
+        "fan_modes": ["auto", "low", "medium", "high"],
+        "fan_mode_state_topic": f"{BASE_TOPIC}/fan",
+        "fan_mode_command_topic": f"{BASE_TOPIC}/fan/set",
+        "swing_modes": ["off", "on"],
+        "swing_mode_state_topic": f"{BASE_TOPIC}/swing",
+        "swing_mode_state_template": "{{ value | lower }}",
+        "swing_mode_command_topic": f"{BASE_TOPIC}/swing/set",
+    }
+    entries = [(f"homeassistant/climate/{device_id}_climate/config", climate)]
+    for feature in ("eco", "turbo", "display", "beep"):
+        unique_id = f"{device_id}_{feature}"
+        entries.append((f"homeassistant/switch/{unique_id}/config", {
+            "name": feature.capitalize(),
+            "unique_id": unique_id,
+            "device": device_info,
+            "command_topic": f"{BASE_TOPIC}/{feature}/set",
+            "state_topic": f"{BASE_TOPIC}/{feature}",
+            "payload_on": "ON",
+            "payload_off": "OFF",
+            "state_on": "True",
+            "state_off": "False",
+        }))
+
+    for topic, payload in entries:
+        result = client.publish(topic, json.dumps(payload), retain=True)
+        if result.rc != mqtt.MQTT_ERR_SUCCESS:
+            print(f"[ERROR] Could not publish Home Assistant discovery to {topic}: {result.rc}", flush=True)
+
 def on_connect(client, userdata, flags, reason_code, properties=None):
+    if reason_code != 0:
+        print(f"[ERROR] MQTT connection failed (rc={reason_code})", flush=True)
+        return
     print(f"[MQTT] Connected to broker (rc={reason_code})", flush=True)
     client.subscribe(f"{BASE_TOPIC}/#")
+    if HA_DISCOVERY:
+        publish_home_assistant_discovery(client)
 
 def on_message(client, userdata, msg):
     global current_state

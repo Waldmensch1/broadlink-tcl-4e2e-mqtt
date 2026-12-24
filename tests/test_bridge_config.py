@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import runpy
@@ -78,6 +79,112 @@ class BridgeConfigTests(unittest.TestCase):
         self.assertEqual(config["MQTT_PORT"], 1883)
         self.assertEqual(config["MQTT_USER"], "")
         self.assertEqual(config["MQTT_PASS"], "")
+
+    def test_discovery_is_disabled_by_default(self):
+        config = self.run_bridge({
+            "AC_IP": "192.0.2.1",
+            "AC_MAC": "001122334455",
+            "MQTT_HOST": "broker",
+            "MQTT_BASE_TOPIC": "klima",
+        })
+        client = MagicMock()
+
+        config["on_connect"](client, None, None, 0)
+
+        client.subscribe.assert_called_once_with("klima/#")
+        client.publish.assert_not_called()
+
+    def test_discovery_publishes_climate_and_switches_on_connect(self):
+        config = self.run_bridge({
+            "AC_IP": "192.0.2.1",
+            "AC_MAC": "001122334455",
+            "MQTT_HOST": "broker",
+            "MQTT_BASE_TOPIC": "klima",
+            "HA_DISCOVERY": "true",
+        })
+        config["mqtt"].MQTT_ERR_SUCCESS = 0
+        client = MagicMock()
+        client.publish.return_value.rc = 0
+
+        config["on_connect"](client, None, None, 0)
+
+        calls = list(client.publish.call_args_list)
+        self.assertEqual(len(calls), 5)
+        published = {}
+        for call in calls:
+            topic, payload = call.args
+            self.assertTrue(call.kwargs["retain"])
+            published[topic] = json.loads(payload)
+        device_id = "tcl_ac_001122334455"
+        climate = published[f"homeassistant/climate/{device_id}_climate/config"]
+        self.assertEqual(climate["mode_state_topic"], "klima/state")
+        self.assertEqual(climate["mode_command_topic"], "klima/set")
+        self.assertEqual(climate["power_command_topic"], "klima/power/set")
+        self.assertEqual(climate["temperature_state_topic"], "klima/target_temp")
+        self.assertEqual(climate["temperature_command_topic"], "klima/target_temp/set")
+        self.assertEqual(climate["current_temperature_topic"], "klima/current_temp")
+        self.assertEqual(climate["fan_mode_command_topic"], "klima/fan/set")
+        self.assertEqual(climate["swing_mode_command_topic"], "klima/swing/set")
+        self.assertEqual(climate["modes"], ["off", "auto", "cool", "heat", "dry", "fan_only"])
+        self.assertEqual((climate["min_temp"], climate["max_temp"], climate["temp_step"]), (16, 31, 1))
+        for feature in ("eco", "turbo", "display", "beep"):
+            switch = published[f"homeassistant/switch/{device_id}_{feature}/config"]
+            self.assertEqual(switch["device"], climate["device"])
+            self.assertEqual(switch["command_topic"], f"klima/{feature}/set")
+            self.assertEqual(switch["state_topic"], f"klima/{feature}")
+            self.assertEqual((switch["state_on"], switch["state_off"]), ("True", "False"))
+            self.assertEqual((switch["payload_on"], switch["payload_off"]), ("ON", "OFF"))
+
+        config["on_connect"](client, None, None, 0)
+        self.assertEqual(client.publish.call_args_list[5:], calls)
+
+    def test_discovery_is_not_published_after_failed_connection(self):
+        config = self.run_bridge({
+            "AC_IP": "192.0.2.1",
+            "AC_MAC": "001122334455",
+            "MQTT_HOST": "broker",
+            "MQTT_BASE_TOPIC": "klima",
+            "HA_DISCOVERY": "true",
+        })
+        client = MagicMock()
+
+        with patch("builtins.print") as log:
+            config["on_connect"](client, None, None, 5)
+
+        client.subscribe.assert_not_called()
+        client.publish.assert_not_called()
+        self.assertIn("connection failed", log.call_args.args[0])
+
+    def test_discovery_publish_failures_are_logged(self):
+        config = self.run_bridge({
+            "AC_IP": "192.0.2.1",
+            "AC_MAC": "001122334455",
+            "MQTT_HOST": "broker",
+            "MQTT_BASE_TOPIC": "klima",
+            "HA_DISCOVERY": "true",
+        })
+        config["mqtt"].MQTT_ERR_SUCCESS = 0
+        client = MagicMock()
+        client.publish.return_value.rc = 4
+
+        with patch("builtins.print") as log:
+            config["on_connect"](client, None, None, 0)
+
+        self.assertEqual(client.publish.call_count, 5)
+        self.assertTrue(any("Could not publish Home Assistant discovery" in call.args[0] for call in log.call_args_list))
+
+    def test_invalid_discovery_flag_is_rejected(self):
+        with patch("builtins.print") as log, self.assertRaises(SystemExit) as exc:
+            self.run_bridge({
+                "AC_IP": "192.0.2.1",
+                "AC_MAC": "001122334455",
+                "MQTT_HOST": "broker",
+                "MQTT_BASE_TOPIC": "klima",
+                "HA_DISCOVERY": "enabled",
+            })
+
+        self.assertEqual(exc.exception.code, 1)
+        self.assertIn("HA_DISCOVERY", log.call_args.args[0])
 
 
 if __name__ == "__main__":
