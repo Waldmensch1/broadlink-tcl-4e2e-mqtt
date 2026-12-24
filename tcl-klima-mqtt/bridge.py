@@ -6,16 +6,24 @@ from datetime import datetime
 import broadlink
 import paho.mqtt.client as mqtt
 
-AC_IP = os.getenv("AC_IP", "192.168.178.89")
-AC_MAC = bytearray.fromhex(os.getenv("AC_MAC", "xxxxxxxxxxxx"))
+required_variables = ("AC_IP", "AC_MAC", "MQTT_HOST", "MQTT_BASE_TOPIC")
+missing_variables = [name for name in required_variables if not os.getenv(name, "").strip()]
+if missing_variables:
+    for name in missing_variables:
+        print(f"[ERROR] Environment variable is missing or empty: {name}", flush=True)
+    print("[ERROR] Set these variables for docker-compose.yml, for example in .env.", flush=True)
+    raise SystemExit(1)
+
+AC_IP = os.environ["AC_IP"]
+AC_MAC = bytearray.fromhex(os.environ["AC_MAC"])
 AC_DEVTYPE = 0x4E2E
 
-MQTT_HOST = os.getenv("MQTT_HOST", "192.168.178.195")
+MQTT_HOST = os.environ["MQTT_HOST"]
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_USER = os.getenv("MQTT_USER", "")
 MQTT_PASS = os.getenv("MQTT_PASS", "")
-BASE_TOPIC = os.getenv("MQTT_BASE_TOPIC", "heizung/acs")
-POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "15"))
+BASE_TOPIC = os.environ["MQTT_BASE_TOPIC"]
+POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "30"))
 
 POLL_PKT = bytes([0xBB, 0x00, 0x01, 0x04, 0x02, 0x01, 0x00, 0xBD])
 
@@ -29,10 +37,10 @@ current_state = {
     "fan": "high",
     "swing": "OFF",
     "turbo": False,
+    "eco": False,
     "display": True,
     "beep": False,
 }
-
 
 def calc_xor(data: bytes) -> int:
     cs = 0
@@ -40,15 +48,13 @@ def calc_xor(data: bytes) -> int:
         cs ^= b
     return cs
 
-
 def connect_ac():
     global device
     dev = broadlink.gendevice(AC_DEVTYPE, (AC_IP, 80), AC_MAC)
     dev.timeout = 5
     dev.auth()
     device = dev
-    print(f"[AC] Verbunden und authentifiziert mit {AC_IP}", flush=True)
-
+    print(f"[AC] Connected and authenticated with {AC_IP}", flush=True)
 
 def send_uart(uart_bytes: bytes) -> bytes:
     global device
@@ -66,7 +72,7 @@ def send_uart(uart_bytes: bytes) -> bytes:
                 err = int.from_bytes(resp[0x22:0x24], "little", signed=True)
                 if err != 0:
                     device = None
-                    raise RuntimeError(f"BroadLink Fehlercode: {err}")
+                    raise RuntimeError(f"BroadLink error code: {err}")
                 dec = device.decrypt(resp[0x38:])
                 msg_len = int.from_bytes(dec[0:2], "little")
                 return dec[2 : 2 + msg_len]
@@ -76,15 +82,15 @@ def send_uart(uart_bytes: bytes) -> bytes:
                     device = None
                 time.sleep(0.3)
 
-        raise RuntimeError(f"Kommunikation nach 3 Versuchen fehlgeschlagen: {last_err}")
-
+        raise RuntimeError(f"Communication failed after 3 attempts: {last_err}")
 
 def parse_status(pkt: bytes) -> dict:
     if len(pkt) < 61 or pkt[0] != 0xBB:
-        raise ValueError(f"Ungültiges TCL-Paket: {pkt.hex(' ')}")
+        raise ValueError(f"Invalid TCL packet: {pkt.hex(' ')}")
 
     power = "ON" if (pkt[7] & 0x10) else "OFF"
     display = bool(pkt[7] & 0x20)
+    eco = bool(pkt[7] & 0x40)
     turbo = bool(pkt[7] & 0x80)
 
     mode_map = {0: "auto", 1: "cool", 2: "fan", 3: "dry", 4: "heat"}
@@ -107,21 +113,23 @@ def parse_status(pkt: bytes) -> dict:
         "fan": fan,
         "swing": swing,
         "turbo": turbo,
+        "eco": eco,
         "display": display,
         "beep": current_state.get("beep", False),
     }
-
 
 def build_set_packet(state: dict) -> bytes:
     pkt = bytearray(38)
     pkt[0:7] = bytes([0xBB, 0x00, 0x01, 0x03, 0x20, 0x03, 0x01])
 
-    # Byte 7: Beep (0x20), Display (0x40), Power (0x04)
+    # Byte 7: Eco (0x80), Display (0x40), Beep (0x20), Power (0x04)
     b7 = 0x00
-    if state.get("beep", False):
-        b7 |= 0x20
+    if bool(state.get("eco", False)):
+        b7 |= 0x80
     if state.get("display", True):
         b7 |= 0x40
+    if state.get("beep", False):
+        b7 |= 0x20
     if state.get("power") == "ON":
         b7 |= 0x04
     pkt[7] = b7
@@ -148,7 +156,6 @@ def build_set_packet(state: dict) -> bytes:
     pkt[37] = calc_xor(pkt[:37])
     return bytes(pkt)
 
-
 def publish_state(client: mqtt.Client, state: dict):
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     payload_state = state.copy()
@@ -157,17 +164,14 @@ def publish_state(client: mqtt.Client, state: dict):
     for k, v in payload_state.items():
         client.publish(f"{BASE_TOPIC}/{k}", str(v), retain=True)
 
-
 def parse_bool(val) -> bool:
     if isinstance(val, bool):
         return val
     return str(val).strip().lower() in ("true", "1", "on", "yes")
 
-
 def on_connect(client, userdata, flags, reason_code, properties=None):
-    print(f"[MQTT] Verbunden mit Broker (rc={reason_code})", flush=True)
+    print(f"[MQTT] Connected to broker (rc={reason_code})", flush=True)
     client.subscribe(f"{BASE_TOPIC}/#")
-
 
 def on_message(client, userdata, msg):
     global current_state
@@ -176,7 +180,7 @@ def on_message(client, userdata, msg):
         return
 
     payload = msg.payload.decode("utf-8").strip()
-    print(f"[MQTT] Befehl empfangen: {topic} -> {payload}", flush=True)
+    print(f"[MQTT] Command received: {topic} -> {payload}", flush=True)
 
     new_state = current_state.copy()
     try:
@@ -194,6 +198,8 @@ def on_message(client, userdata, msg):
                 new_state["swing"] = "ON" if parse_bool(data["swing"]) else "OFF"
             if "turbo" in data:
                 new_state["turbo"] = parse_bool(data["turbo"])
+            if "eco" in data:
+                new_state["eco"] = parse_bool(data["eco"])
             if "display" in data:
                 new_state["display"] = parse_bool(data["display"])
             if "beep" in data:
@@ -210,26 +216,27 @@ def on_message(client, userdata, msg):
             new_state["swing"] = "ON" if parse_bool(payload) else "OFF"
         elif topic == f"{BASE_TOPIC}/turbo/set":
             new_state["turbo"] = parse_bool(payload)
+        elif topic == f"{BASE_TOPIC}/eco/set":
+            new_state["eco"] = parse_bool(payload)
         elif topic == f"{BASE_TOPIC}/display/set":
             new_state["display"] = parse_bool(payload)
         elif topic == f"{BASE_TOPIC}/beep/set":
             new_state["beep"] = parse_bool(payload)
 
         cmd_pkt = build_set_packet(new_state)
-        print(f"[AC] Sende UART-Befehl: {cmd_pkt.hex(' ')}", flush=True)
+        print(f"[AC] Sending UART command: {cmd_pkt.hex(' ')}", flush=True)
         send_uart(cmd_pkt)
         time.sleep(0.5)
         raw = send_uart(POLL_PKT)
         current_state = parse_status(raw)
         current_state["beep"] = new_state["beep"]
         publish_state(client, current_state)
-        print(f"[AC] Neuer Status nach Befehl: {current_state}", flush=True)
+        print(f"[AC] New status after command: {current_state}", flush=True)
     except Exception as e:
-        print(f"[FEHLER] Konnte Befehl nicht ausführen: {e}", flush=True)
-
+        print(f"[ERROR] Could not execute command: {e}", flush=True)
 
 def main():
-    print("[START] Starte TCL-Klima-MQTT-Bridge...", flush=True)
+    print("[START] Starting TCL climate MQTT bridge...", flush=True)
     try:
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     except AttributeError:
@@ -248,12 +255,11 @@ def main():
             st = parse_status(raw)
             if st != current_state:
                 current_state.update(st)
-                print(f"[AC] Status aktualisiert: {current_state}", flush=True)
+                print(f"[AC] Status updated: {current_state}", flush=True)
             publish_state(client, current_state)
         except Exception as e:
-            print(f"[WARNUNG] Polling-Fehler: {e}", flush=True)
+            print(f"[WARNING] Polling error: {e}", flush=True)
         time.sleep(POLL_INTERVAL)
-
 
 if __name__ == "__main__":
     main()

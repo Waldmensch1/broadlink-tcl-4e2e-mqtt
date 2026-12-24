@@ -1,0 +1,5 @@
+[device]
+# Replace with the air conditioner's IP address.
+ip = YOUR_AC_IP
+# Replace with 12 hexadecimal MAC address characters, without separators.
+mac = YOUR_AC_MAC

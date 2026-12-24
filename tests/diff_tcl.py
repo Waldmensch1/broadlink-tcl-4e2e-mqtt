@@ -1,7 +1,8 @@
 import broadlink
 
-IP = "192.168.178.89"
-MAC = bytearray.fromhex("xxxxxxxxxxxx")
+from settings import load_settings
+
+IP, MAC = load_settings()
 DEVTYPE = 0x4E2E
 
 device = broadlink.gendevice(DEVTYPE, (IP, 80), MAC)
@@ -18,7 +19,7 @@ def get_status() -> bytes:
     return decrypted[2:2 + msg_len]
 
 prev = get_status()
-print("Start-Paket (61 Bytes):")
+print("Initial packet (61 bytes):")
 for i, b in enumerate(prev):
     print(f"[{i:02d}]: 0x{b:02x} ({b:3d})", end="  ")
     if (i + 1) % 6 == 0:
@@ -26,16 +27,16 @@ for i, b in enumerate(prev):
 print("\n")
 
 while True:
-    input("Ändere jetzt EINE Sache per Fernbedienung (z.B. EIN, Temp, Modus, Lüfter) und drücke ENTER (Strg+C zum Beenden)...")
+    input("Change ONE setting with the remote (e.g. power, temperature, mode, fan) and press ENTER (Ctrl+C to exit)...")
     curr = get_status()
     diffs = []
     for i in range(min(len(prev), len(curr))):
         if prev[i] != curr[i]:
             diffs.append(f"Byte[{i:02d}]: 0x{prev[i]:02x} ({prev[i]}) -> 0x{curr[i]:02x} ({curr[i]})")
     if diffs:
-        print("Geänderte Bytes:")
+        print("Changed bytes:")
         for d in diffs:
             print("  ", d)
     else:
-        print("Keine Änderung erkannt.")
+        print("No changes detected.")
     prev = curr

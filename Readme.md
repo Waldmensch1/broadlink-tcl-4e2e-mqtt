@@ -25,9 +25,11 @@ This bridge communicates locally over UDP port `80` using the `python-broadlink`
 | `tcl-klima-mqtt/bridge.py` | Main bridge: authenticates with the AC, polls its status, decodes TCL frames, builds control frames, and connects to MQTT. |
 | `tcl-klima-mqtt/Dockerfile` | Builds a Python 3.11 Alpine image and installs `broadlink` and `paho-mqtt`. |
 | `tcl-klima-mqtt/docker-compose.yml` | Example Docker Compose deployment using host networking. |
+| `tcl-klima-mqtt/.env.example` | Template for local Docker Compose settings. |
 | `tests/test_tcl.py` | Tests both known UART length-header variants against the AC and prints the first successful decrypted response. |
 | `tests/test_tcl_control.py` | Demonstrates status polling and control-frame construction. It prints status and contains a disabled opt-in power-on example. |
 | `tests/diff_tcl.py` | Interactive diagnostic that prints the initial 61-byte status frame and highlights bytes that change after remote-control actions. |
+| `tests/settings.ini.example` | Template for the diagnostic scripts' shared IP and MAC address. |
 | `Readme.md` | Project documentation. |
 
 ## Supported Hardware
@@ -86,14 +88,16 @@ The bridge reads the following environment variables:
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `AC_IP` | `192.168.178.89` | IPv4 address of the BroadLink TCL module. |
-| `AC_MAC` | `xxxxxxxxxxxx` (placeholder) | Required AC MAC address as 12 hexadecimal characters without separators. |
-| `MQTT_HOST` | `192.168.178.195` | MQTT broker hostname or IP address. |
+| `AC_IP` | none | Required IPv4 address of the BroadLink TCL module. |
+| `AC_MAC` | none | Required AC MAC address as 12 hexadecimal characters without separators. |
+| `MQTT_HOST` | none | Required MQTT broker hostname or IP address. |
 | `MQTT_PORT` | `1883` | MQTT broker port. |
 | `MQTT_USER` | empty | Optional MQTT username. |
 | `MQTT_PASS` | empty | Optional MQTT password. Used only when `MQTT_USER` is set. |
-| `MQTT_BASE_TOPIC` | `stadtweg/heizung/klima-kz` | Base topic for state and command messages. |
-| `POLL_INTERVAL` | `15` | Seconds between status polls. |
+| `MQTT_BASE_TOPIC` | none | Required base topic for state and command messages. |
+| `POLL_INTERVAL` | `30` | Seconds between status polls. |
+
+Set the required variables in the local `.env` file. Docker Compose rejects missing or empty required variables before starting the bridge; when run directly, the bridge logs all missing variables and exits.
 
 ### 1. Project structure
 
@@ -102,6 +106,8 @@ Create a directory on the Docker host, for example `/volume1/docker/tcl-klima-mq
 - `bridge.py`
 - `Dockerfile`
 - `docker-compose.yml`
+- `.env.example`
+- `.env` (created from `.env.example`)
 
 The repository stores these deployment files under `tcl-klima-mqtt/`.
 
@@ -120,27 +126,13 @@ CMD ["python", "-u", "bridge.py"]
 
 ### 3. Docker Compose configuration
 
-Adjust the environment variables to match the network and MQTT broker:
+Copy `.env.example` to `.env` beside `docker-compose.yml`, then edit it to match the network and MQTT broker:
 
-```yaml
-services:
-  tcl-klima-mqtt:
-    build: .
-    container_name: tcl-klima-mqtt
-    restart: unless-stopped
-    network_mode: host
-    environment:
-      - AC_IP=192.168.178.89
-      - AC_MAC=xxxxxxxxxxxx
-      - MQTT_HOST=192.168.178.195
-      - MQTT_PORT=1883
-      - MQTT_USER=
-      - MQTT_PASS=
-      - MQTT_BASE_TOPIC=stadtweg/heizung/klima-kz
-      - POLL_INTERVAL=30
+```bash
+cp .env.example .env
 ```
 
-Replace `xxxxxxxxxxxx` with the AC's actual MAC address before starting the bridge; the placeholder is not a valid hexadecimal address.
+The `.env` file is excluded from Git. Set `AC_MAC` to the AC's actual MAC address as 12 hexadecimal characters. Shell environment variables take precedence over values in `.env`.
 
 > **Note:** Keep `POLL_INTERVAL` at `30` seconds to avoid overloading the low-power OEM Wi-Fi module in the indoor unit.
 
@@ -239,7 +231,7 @@ If a status value is unchanged, the full state is still published on every poll.
 
 ## Diagnostic and Test Scripts
 
-These scripts are intentionally separate from the main bridge and contain hard-coded IP/MAC values. Update `IP`, `MAC`, and, if needed, `DEVTYPE` before running them.
+These scripts are intentionally separate from the main bridge. Copy `tests/settings.ini.example` to `tests/settings.ini`, then set `ip` and `mac` to the AC's IP address and its 12 hexadecimal MAC characters without separators. The local settings file is excluded from Git. All three scripts read it regardless of the working directory. The bridge uses the Docker Compose environment variables described above instead.
 
 Run them from the project environment, for example:
 

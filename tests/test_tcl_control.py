@@ -1,8 +1,9 @@
 import broadlink
 import time
 
-IP = "192.168.178.89"
-MAC = bytearray.fromhex("xxxxxxxxxxxx")
+from settings import load_settings
+
+IP, MAC = load_settings()
 DEVTYPE = 0x4E2E
 
 device = broadlink.gendevice(DEVTYPE, (IP, 80), MAC)
@@ -23,7 +24,7 @@ def send_tcl_uart(uart_bytes: bytes) -> bytes:
     response = device.send_packet(0x6a, payload)
     err = int.from_bytes(response[0x22:0x24], 'little', signed=True)
     if err != 0:
-        raise RuntimeError(f"BroadLink Fehlercode: {err}")
+        raise RuntimeError(f"BroadLink error code: {err}")
 
     decrypted = device.decrypt(response[0x38:])
     msg_len = int.from_bytes(decrypted[0:2], 'little')
@@ -31,7 +32,7 @@ def send_tcl_uart(uart_bytes: bytes) -> bytes:
 
 def parse_status(pkt: bytes):
     if len(pkt) < 61 or pkt[0] != 0xBB:
-        print("Unerwartetes Paket:", pkt.hex(' '))
+        print("Unexpected packet:", pkt.hex(' '))
         return
 
     # Byte 7: Power (Bit 4 = 0x10), Display (Bit 6 = 0x40), Mode (Bits 0-3)
@@ -51,7 +52,7 @@ def parse_status(pkt: bytes):
     raw_temp = ((pkt[19] << 8) | pkt[20])
     indoor_temp = round((raw_temp - 374) / 32.0, 1) if raw_temp > 374 else pkt[19]
 
-    print(f"Power: {'EIN' if power else 'AUS'} | Modus: {mode} | Soll: {target_temp}°C | Raum: ~{indoor_temp}°C (raw: {pkt[19]:02x} {pkt[20]:02x}) | Lüfter: {fan} | Display: {'AN' if display else 'AUS'}")
+    print(f"Power: {'ON' if power else 'OFF'} | Mode: {mode} | Target: {target_temp}°C | Room: ~{indoor_temp}°C (raw: {pkt[19]:02x} {pkt[20]:02x}) | Fan: {fan} | Display: {'ON' if display else 'OFF'}")
 
 def build_set_packet(power: bool, mode: str, temp: int, fan: str, display: bool = True, beep: bool = True) -> bytes:
     # 38-Byte TCL Steuerpaket (Header + 34 Datenbytes + Checksumme)
@@ -86,12 +87,12 @@ def build_set_packet(power: bool, mode: str, temp: int, fan: str, display: bool 
 
 # 1. Aktuellen Status abfragen
 poll_pkt = bytes([0xBB, 0x00, 0x01, 0x04, 0x02, 0x01, 0x00, 0xBD])
-print("1. Lese aktuellen Status:")
+print("1. Reading current status:")
 status = send_tcl_uart(poll_pkt)
 parse_status(status)
 
 # Optional: Zum Testen die nächsten Zeilen einkommentieren (schaltet Anlage kurz ein!)
-# print("\n2. Sende Einschalt-Befehl (22°C, Auto)...")
+# print("\n2. Sending power-on command (22°C, Auto)...")
 # cmd = build_set_packet(power=True, mode="auto", temp=22, fan="auto")
 # send_tcl_uart(cmd)
 # time.sleep(2)
